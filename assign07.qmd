@@ -1,0 +1,180 @@
+---
+title: "Assignment 7: Social Media Data from the YouTube API"
+author: "Cecilia Chen"
+date: "December 2026"
+format:
+  html:
+    toc: true
+    code-fold: true
+execute:
+  warning: false
+  message: false
+  freeze: auto
+---
+
+```{r}
+#| label: setup
+#| include: false
+## Runs the analysis script on the local, gitignored comment files.
+## The page is frozen after rendering: the comments themselves are deleted by 2026-12-28.
+source("assign07-analyze.R", echo = FALSE)
+library(knitr)
+```
+
+This assignment collects YouTube comments on the 2026 US midterm elections with an API key, before and after Election Day (3 November), analyzes them with quanteda, and asks what a comment section is a sample of. Comments, author names and commenter IDs are not posted here; only logs, manifests and aggregate tables.
+
+# 1. Quota plan
+
+The YouTube Data API v3 gives a key 10,000 units a day. A search costs 100 units and returns at most 50 results per call, so search is the scarce resource. The other calls cost about 1 unit each.
+
+| Call | Units per call | Calls (approx.) | Units (approx.) |
+|---|---|---|---|
+| `yt_search()` "US midterm election", relevance + viewCount, pre window (2 × 2 pages) | 100 | 4 | 400 |
+| `yt_search()` same, post window | 100 | 4 | 400 |
+| `yt_search()` to find the WFAA channel ID | 100 | 1 | 100 |
+| `get_channel_details()` × 3 channels | 1 | 3 | 3 |
+| `list_channel_videos()` uploads playlists (50 per page) | 1 | ~500 | ~500 |
+| `get_video_stats()` for title-filtered election videos | 1 | ~800 | ~800 |
+| `get_all_comments()` 24 videos, ≤ 300 comments each, plus replies | 1 | ~120 | ~120 |
+| **Total** | | | **~2,300, under one day's quota** |
+
+Counts for the cheap calls are estimates from the number of videos and pages, not from the console.
+
+# 2. Collection
+
+```{r}
+#| label: collection-code
+#| eval: false
+#| file: assign07-collect.R
+```
+
+I found videos twice. The search route ("US midterm election", 1 Sep – 28 Oct, then 4 Nov – collection date) returned 100 results per order, but the two orders shared only 27 videos before the election and 38 after, and CNN alone held 33 of the 100 most-viewed results. Search found 0 of WFAA's 193 pre-window uploads that matched my first title filter. I therefore used the channel route: three channels chosen by design — **NBC News** (network), **CNN** (cable) and **WFAA** (Dallas local station) — their full upload lists, a title filter (`midterm|election|senate|house race|ballot|early voting|voter|polling|campaign|candidate`), and then the four election videos per channel and period with the most comments. Election videos were only 4–8% of each channel's uploads.
+
+```{r}
+#| label: logs
+logs |> count(batch, status) |> kable(caption = "Collection log: status of each video request")
+```
+
+The logs and manifests are posted in [`a7_public/`](a7_public/).
+
+# 3. Analysis
+
+## 3a. Describe the collection before the text
+
+```{r}
+#| label: received
+recv |> group_by(batch, channel) |>
+  summarise(videos = n(), received = sum(received), reported = sum(reported),
+            share_received = received / reported, .groups = "drop") |>
+  kable(digits = 3, caption = "Comments received vs. reported by YouTube")
+```
+
+```{r}
+#| label: concentration
+tibble(
+  measure = c("Comments collected", "Written after Election Day (by comment date)",
+              "Share of replies: CNN / NBC / WFAA",
+              "Share of all likes going to the top 1% of comments",
+              "Share of comments written by the 10% most active authors",
+              "Most comments by one author", "Exact duplicate texts"),
+  value = c(nrow(yt), sum(yt$period == "after"),
+            paste(round(tapply(yt$is_reply, yt$channel, mean)[c("cnn","nbc","wfaa")], 2), collapse = " / "),
+            round(like_top1$share_likes_top1pct, 2),
+            round(sum(auth$n[1:top10]) / nrow(yt), 2),
+            max(auth$n), sum(duplicated(yt$text_original)))
+) |> kable(caption = "Who is speaking in these comment sections")
+```
+
+## 3b. Read, then count
+
+**Unit and cleaning.** One document is one comment, top-level or reply (7,014). Replies come back from the API without a video ID, so they borrow channel and video from their parent comment. Tokens drop URLs, punctuation, symbols, @mentions and English stopwords; flag emoji survive `remove_symbols`.
+
+**kwic reading.** I read 20 random lines for each keyword and coded what the word was doing.
+
+```{r}
+#| label: kwic-tally
+kw_tally |> kable(caption = "What the keywords are doing (20 hand-read lines each)")
+```
+
+**Phrases.** Besides the five given phrases, I added *vote blue* and *blue wave*, found while reading and confirmed with `textstat_collocations()`.
+
+```{r}
+#| label: phrases
+dfm_c2 |> dfm_select(c("vote_blue", "blue_wave", "mail_in", "election_fraud", "early_voting")) |>
+  dfm_group(groups = period) |> convert(to = "data.frame") |>
+  kable(caption = "Phrase counts by period (comment date)")
+```
+
+**Keyness.**
+
+::: {layout-ncol=2}
+![CNN vs. the other two](images/a7_key_cnn.png)
+
+![NBC vs. the other two](images/a7_key_nbc.png)
+
+![WFAA vs. the other two](images/a7_key_wfaa.png)
+
+![After vs. before Election Day](images/a7_key_period.png)
+:::
+
+**Sentiment (LSD2015) and validation.**
+
+```{r}
+#| label: sentiment
+sent_tab |> kable(digits = 3, caption = "LSD2015 net tone by channel and period")
+```
+
+![](images/a7_sentiment.png)
+
+I hand-coded 40 randomly sampled comments (`set.seed(40)`) as positive, negative or neither, without looking at the dictionary label.
+
+| Dictionary ↓ / Human → | negative | neither | positive |
+|---|---|---|---|
+| negative | 16 | 2 | 1 |
+| neither | 5 | 5 | 3 |
+| positive | 3 | 3 | 2 |
+
+Raw agreement is 0.575 and Cohen's κ is 0.30.
+
+## 3c. Comparison with Assignment 6
+
+| | Biden–Xi 2021 tweets | Presidential documents (CPD) | Midterm 2026 YouTube comments |
+|---|---|---|---|
+| **Who produced it** | Users who tweeted the summit keywords: individuals, outlets, bots; many retweets | The president and staff, then edited and indexed by the Office of the Federal Register | Viewers who chose to comment; a few write many times |
+| **For whom** | Their followers and the hashtag's audience | The public record | Other viewers of the same video |
+| **What selected it** | The collector's keywords and time window; who uses Twitter | What the White House releases; editorial notes and indexes; my search term | My channels and videos, YouTube's ordering, my 300 cap, who chose to comment |
+| **Collect again?** | No: the API access is gone, the file is an archive | Yes: stable government record | Yes, but it changes, and I must delete it within 30 days |
+| **Claim it can support** | An online audience during the summit | The administration's official voice, not the president alone | These videos' commenters as YouTube showed them, not voters |
+
+# 4. Report
+
+**What is this comment section a sample of?** It is not a sample of voters. A comment only reaches my table if many conditions are true at once: the person uses YouTube; they watched one of the 24 videos I chose; they cared enough about the topic to write something; YouTube and the channel did not hide or remove the comment; and the comment was among the first 300 that the API returned to me. Each condition filters people out, and none of them is random. Inside the sample, voices are also unequal: the 10% most active authors wrote about a quarter of all comments, one person wrote 41, and the top 1% of comments received almost half of all likes. One non-English comment appears 28 times. So my results describe *the comments YouTube showed me under these videos*, written by an audience that chose to speak. At most, they say something about the audience of these channels, not about the public.
+
+**Is keyness about the election or about the audience?** Mostly about the videos and their audiences. WFAA's distinctive words are *Paxton*, *Talarico*, *Texas* and *debate*: its comments follow the Texas Senate race. NBC's are *Abdul El-Sayed*, *Michigan* and *Medicare*, because one of its most-commented videos was about that race. CNN's comments stand out for *abortion*, *Russia*, *Ukraine*, *Bible* and for swearing, which shows a hotter comment culture and the topics of its videos. Only the comparison by time is clearly about the election itself: after Election Day, people write *won*, *lost*, *bye* and *control*. The phrases show the same shift. *Vote blue* appears 55 times before the election and 6 times after, while *blue wave* rises from 14 to 27: before the vote people mobilize, after it they talk about the result. Reading with `kwic()` also showed that a single word can be misleading. *Vote* did too many different jobs to be counted on its own, and more than a third of the lines with *Trump* were complaints, so a count of *Trump* mixes talking about him with attacking him.
+
+**Can the sentiment results be trusted?** I think the better question is not whether to trust them, but what bias they carry and whether we can measure it. My hand-coding agreed with the LSD2015 dictionary on 23 of 40 comments (κ = 0.30). The dictionary was usually right when it said *negative*, but it was wrong on most comments it called *positive*. For example, a comment that told a politician "we want you voted out" and called him a loser was scored positive. Sarcasm is harder still: praise words used to blame someone look positive to a word list. The dictionary only sees words, so it cannot see irony, and the tone scores probably make every channel look more positive than it is. The human side has bias too. I am not a native English speaker, and I missed some jokes and political memes. For example, *hot wheels* is a nickname used to mock Governor Abbott, and it appears 21 times in the comments; I did not know it while coding. So the "gold standard" in this check is one coder with her own limits. The good news is that both biases can be measured: a second, independent coder would give an agreement figure between humans, and a larger hand-coded sample would show where the dictionary fails.
+
+**What I learned.** This was the first time I ran a full pipeline myself, from a quota plan to collection, cleaning, description, text analysis and validation. Two lessons stand out. First, no error message does not mean correct data: 645 replies first had no channel, and nothing warned me until I counted missing values. Second, the analysis is flexible, but that flexibility has to be documented. I chose two new phrases after reading `kwic()` lines, and I reran the script to count them. During that rerun, the script overwrote my hand-coded file with an empty one. Raw human labels should be saved separately from any file that code can write. I have now changed the script so it never overwrites them, and I report the agreement table from the coded run.
+
+# 5. Data note
+
+- **Source:** YouTube Data API v3, through tuber 2.0.0.9000, with an API key (public data only). Collected 29 November 2026, 04:09–04:31 UTC.
+- **Permission:** YouTube API Terms of Service and Developer Policies. The key is kept in `.Renviron`, never in code. Comment data must be deleted or refreshed within 30 days (Developer Policies III.E.4): delete by **2026-12-28**. Only logs, manifests and aggregate tables are posted.
+- **Method:** search term "US midterm election" (relevance and viewCount; 1 Sep – 28 Oct and 4 Nov – collection date); channel route for NBC News, CNN and WFAA via uploads playlists; the title filter above; four videos per channel and period with the most comments; `get_all_comments()` with at most 300 comments per video.
+- **Selection:** 24 videos, 7,014 comments (5,643 top-level, 1,371 replies). Videos with the most comments are over-represented by design. The 300 cap collected about 2–3% of comments on CNN videos and 30–100% on WFAA videos. The order of returned comments is YouTube's.
+- **Known gaps:** comments held for review, deleted or hidden by the channel are absent; the pre-election batch includes 581 comments written after Election Day, so periods are set by comment date; one non-English comment repeated 28 times; flag emoji remain in the tokens; the hand-coded validation is from one non-native coder, and the per-comment coding file was overwritten by a rerun (the agreement table above is from the coded run).
+
+# Appendix: AI use
+
+**(a) Tool.** Claude (Anthropic)
+
+**(b) How I used it.**
+
+- *Planning and explanation:* to understand the assignment, the two quota budgets (search vs. units), and what each step of the code does, line by line.
+- *Code:* the collection script was written together during the session on 28 November; I ran every call and chose the search windows, channels (NBC News, CNN, WFAA) and title filter. The analysis script (`assign07-analyze.R`) was written by Claude; I ran it, checked the outputs, and asked about each step.
+- *Debugging:* Claude found that 645 replies had no channel and wrote the fix; it also handled the file encoding of my hand-coded CSV.
+- *Phrases:* Claude suggested listing collocations when I could not recall phrases from my reading; I chose *vote blue* and *blue wave*.
+- *Writing:* I answered the 3c questions and the four report questions in Chinese, out loud; Claude organized my answers into the comparison table and an English draft, and I revised it. The data note was drafted by Claude from the manifests and checked by me.
+- *Not done by AI:* the 40 hand-coded comments and the 100 kwic lines were coded by me. After I finished, Claude pointed out two comments it read as sarcasm; I kept my original labels and report this as a limit of a non-native coder.
+
+**(c) Why.** This was my first time running a complete data project on my own, from an API quota plan to collection, cleaning, text analysis and validation. I had not done this before and needed guidance at each step, so I used Claude as a tutor: to explain why each step exists, what each object and function does, and how to check whether the data are right. English is also my second language, and Claude helped me turn my own ideas into clear English. I checked the numbers in this page against the R output.

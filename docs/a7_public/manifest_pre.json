@@ -1,0 +1,25 @@
+{
+  "source": "YouTube Data API v3 via tuber",
+  "tuber": "2.0.0.9000",
+  "collected_at": "2026-11-29 04:11:41 UTC",
+  "search": {
+    "term": "US midterm election",
+    "orders": [
+      "relevance",
+      "viewCount"
+    ],
+    "published_after": "2026-09-01",
+    "published_before": "2026-10-28"
+  },
+  "channels": {
+    "nbc": "UCeY0bbntWzzVIaj2z3QigXg",
+    "cnn": "UCupvZG-5ko_eiXAupbDfxWw",
+    "wfaa": "UCBu0KdNokE4MqdkacvH37_A"
+  },
+  "title_filter": "midterm|election|senate|house race|ballot|early voting|voter|polling|campaign|candidate",
+  "selection": "Top 4 videos per channel by comment_count (pre-election window); max 300 comments each",
+  "n_videos": 12,
+  "n_comments": 3600,
+  "retention": "Delete within 30 days (YouTube API Developer Policies III.E.4)",
+  "delete_by": "2026-12-28"
+}

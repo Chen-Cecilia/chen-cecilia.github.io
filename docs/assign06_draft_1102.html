@@ -162,6 +162,10 @@ window.Quarto = {
  <span class="dropdown-text">Assignment 6: Text Analytics with quanteda</span></a>
   </li>  
         <li>
+    <a class="dropdown-item" href="./assign07.html">
+ <span class="dropdown-text">Assignment 7: Social Media Data from the YouTube API</span></a>
+  </li>  
+        <li>
     <a class="dropdown-item" href="./workshop_scraping.html">
  <span class="dropdown-text">Web Scraping Workshop</span></a>
   </li>  
@@ -234,7 +238,7 @@ range(summit\)</span>created_at) # 时间窗口从哪到哪？ head(sort(table(s
 <p>class(sum_twt) class(toks) sumtwtdfm</p>
 <p>tweet_dfm &lt;- tokens(sum_twt, remove_punct = TRUE) |&gt; dfm()</p>
 <p>topfeatures(tweet_dfm, 20) tweet_dfm2 &lt;- dfm_remove(tweet_dfm, stopwords(“en”)) topfeatures(tweet_dfm2, 30)</p>
-<p>tag_dfm &lt;- dfm_select(tweet_dfm, pattern = “#*“) toptag &lt;- names(topfeatures(tag_dfm, 50)) head(toptag, 10)</p>
+<p>tag_dfm &lt;- dfm_select(tweet_dfm, pattern = “#*”) toptag &lt;- names(topfeatures(tag_dfm, 50)) head(toptag, 10)</p>
 <p>tag_fcm &lt;- fcm(tag_dfm) topgat_fcm &lt;- fcm_select(tag_fcm, pattern = toptag) textplot_network(topgat_fcm, min_freq = 50, edge_alpha = 0.8, edge_size = 1)</p>
 <p>user_dfm &lt;- dfm_select(tweet_dfm, pattern = “<span class="citation" data-cites="*">@*</span>”) topuser &lt;- names(topfeatures(user_dfm, 50)) head(topuser, 20)</p>
 <p>user_fcm &lt;- fcm(user_dfm) user_fcm &lt;- fcm_select(user_fcm, pattern = topuser) textplot_network(user_fcm, min_freq = 20, edge_color = “firebrick”, edge_alpha = 0.8, edge_size = 1)</p>

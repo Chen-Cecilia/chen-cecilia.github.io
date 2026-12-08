@@ -14,4 +14,4 @@ govinfo_pdfs/
 data/cpd_xi_htm/
 data/youtube/
 *_cache/
-.RDataTmp
+.RDataTmp*
