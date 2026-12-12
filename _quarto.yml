@@ -3,6 +3,7 @@ project:
   output-dir: docs
   resources:
     - a7_public/
+    - final_project/
 website:
   title: "Cecilia Chen"
   description: "Graduate student in Social Data Analytics at UT Dallas."
@@ -21,6 +22,8 @@ website:
           - assign05.qmd
           - assign06.qmd
           - assign07.qmd
+          - assign08.qmd
+          - final_project.qmd
           - href: workshop_scraping.qmd
             text: Web Scraping Workshop
       - href: cv.qmd
@@ -29,7 +32,7 @@ website:
       - icon: github
         href: https://github.com/chen-cecilia
       - icon: envelope
-        href: mailto:dal801123@utdallas.edu
+        href: mailto:Sixi.Chen@utdallas.edu
 format:
   html:
     theme: cosmo

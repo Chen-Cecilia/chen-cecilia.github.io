@@ -17,3 +17,15 @@ metrics and documented moderation notices from platforms such as Douyin,
 Bilibili, and Xiaohongshu. An important part of the research design would be to 
 consider how platform interfaces, recommendation systems, and my own decisions 
 about what to post shape the data that become observable.
+
+### Generative AI and Critical Thinking
+
+I study whether college students' use of ChatGPT is associated with their perceived improvement in critical thinking. My PPPE 6310 proposal uses the Global ChatGPT Student Survey (16,213 students in 108 countries).
+
+**Data-generating process.** The outcome is self-reported, and the survey reaches only students who already use ChatGPT. Non-users are not observed, and perceived improvement may differ from measured skill. These limits shape what the data can support: associations, not causal effects.
+
+### Public Attention to AI Data Centers
+
+In a four-person EPPS 6302 team project, we asked whether public attention to AI data centers in 2026, and the tone of that attention, moved together with the national generic-ballot margin before the midterms. [See the project page](final_project.qmd).
+
+**Data-generating process.** News coverage enters the data through a Media Cloud query and full-text scraping, so the keyword choices and the pages we could not scrape decide which outlets and stories are counted. Search interest is a relative index, not a count of people.

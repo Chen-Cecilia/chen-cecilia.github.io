@@ -1,0 +1,326 @@
+---
+title: "Assignment 8: Record Linkage"
+author: "Cecilia Chen"
+date: "2026-12-11"
+format:
+  html:
+    toc: true
+    code-fold: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(stringdist)
+library(knitr)
+source("linkage_functions.R")   # Karl Ho's workshop functions, unchanged
+my_thr <- 0.93                  # my chosen threshold (Part 3b): precision first
+```
+
+This page links two simulated administrative files, TRS (teacher retirement) and TEA (education agency), 500 records each, of which 100 are the same people. Every quality figure is measured against the simulation's answer key. No generated records are shown: tables report similarities, scores and counts only.
+
+```{r}
+#| label: pipeline
+## Data: same seed and call order as the workshop, so rate 0.2 reproduces it
+make_data <- function(rate, seed = 42) {
+  set.seed(seed)
+  trs <- create_trs_data(500)
+  tea <- create_tea_data(trs, 500, corruption_rate = rate)
+  val <- create_validation_set(trs, tea)
+  std <- function(d) d |>
+    mutate(first_name_std = standardize_names(first_name),
+           last_name_std  = standardize_names(last_name),
+           first_initial  = substr(first_name_std, 1, 1),
+           dob_std        = standardize_date(dob))
+  list(trs = std(trs), tea = std(tea), val = val)
+}
+
+## Pairwise similarities + weighted score (vectorized version of the workshop's Part 4)
+score_pairs <- function(a, b, w = c(last = .40, first = .30, dob = .30), block = FALSE) {
+  w <- unname(w / sum(w))
+  pairs <- expand_grid(i = seq_len(nrow(a)), j = seq_len(nrow(b)))
+  if (block) pairs <- pairs |>
+    filter(substr(a$last_name_std[i], 1, 1) == substr(b$last_name_std[j], 1, 1))
+  dd <- abs(as.numeric(a$dob_std[pairs$i] - b$dob_std[pairs$j]))
+  pairs |>
+    mutate(record_id_a    = a$record_id[i],
+           record_id_b    = b$record_id[j],
+           last_name_sim  = 1 - stringdist(a$last_name_std[i],  b$last_name_std[j],  method = "jw"),
+           first_name_sim = 1 - stringdist(a$first_name_std[i], b$first_name_std[j], method = "jw"),
+           dob_sim        = case_when(dd == 0 ~ 1, dd == 1 ~ 0.95, TRUE ~ 0),
+           match_score    = w[1] * last_name_sim + w[2] * first_name_sim + w[3] * dob_sim) |>
+    select(-i, -j)
+}
+
+## Whole pipeline: deterministic rules, then probabilistic scoring of what is left
+run_linkage <- function(rate = 0.2, w = c(last = .40, first = .30, dob = .30), block = FALSE) {
+  d   <- make_data(rate)
+  det <- deterministic_linkage(d$trs, d$tea)
+  cmp <- score_pairs(det$remaining_a, det$remaining_b, w, block)
+  list(d = d, det = det, cmp = cmp)
+}
+
+key_of <- function(val) paste(val$trs_record_id, val$tea_record_id)
+
+eval_links <- function(links, val) {
+  got <- unique(paste(links$record_id_a, links$record_id_b))
+  key <- key_of(val)
+  tp <- sum(got %in% key); fp <- length(got) - tp; fn <- length(key) - tp
+  tibble(links = length(got), tp = tp, fp = fp, fn = fn,
+         precision = tp / (tp + fp), recall = tp / (tp + fn), f1 = 2 * tp / (2 * tp + fp + fn))
+}
+
+prob_links <- function(r, thr) r$cmp |> filter(match_score > thr) |> select(record_id_a, record_id_b)
+all_links  <- function(r, thr) bind_rows(r$det$matches |> select(record_id_a, record_id_b), prob_links(r, thr))
+
+base <- run_linkage(0.2)
+```
+
+# 1. Read
+
+**What does the Fellegi-Sunter model estimate that the workshop's weighted score does not?** The workshop's weights (0.40 / 0.30 / 0.30) are set by hand, from intuition. The Fellegi-Sunter model instead estimates from the data how reliable each field is, through the m-probability (how often a field agrees for true matches) and the u-probability (how often it agrees by chance for non-matches), and it gives each pair a probability of being a match, not just a score.
+
+**Why does the paper treat records with a unique ID differently?** Records that share a unique ID can be linked directly and almost without error, so there is little uncertainty to model. The probabilistic model is needed only for records without an ID, where names and dates can be missing or wrong.
+
+# 2. Build
+
+## 2a. Changing the data-generating process
+
+```{r}
+#| label: corruption
+runs <- map(c(0.10, 0.20, 0.40), run_linkage) |> set_names(c("0.10", "0.20", "0.40"))
+tab_2a <- imap_dfr(runs, function(r, rate) {
+  s <- r$det$summary$Matches
+  tibble(corruption = rate, rule1 = s[1], rule2 = s[2], rule3 = s[3],
+         probabilistic = nrow(prob_links(r, 0.95))) |>
+    bind_cols(eval_links(all_links(r, 0.95), r$d$val) |> select(precision, recall, f1))
+})
+kable(tab_2a, digits = 3, caption = "Links per rule and quality against the full key (threshold 0.95)")
+```
+
+As the corruption rate rises from 10% to 40%, **recall** changes the most (0.99 → 0.93), while precision stays at 1.00. Corruption is applied only to true matches, so their similarity scores are systematically pushed down. Fewer of them pass the exact rules (Rule 1 falls from 90 to 60), and with the threshold fixed at 0.95, more of them fall just below the line and are missed. Unrelated people are not corrupted and do not become more similar, so false links do not increase.
+
+## 2b. The answer key in the sensitivity analysis
+
+```{r}
+#| label: answer-key
+thr_grid <- seq(0.70, 0.99, by = 0.01)
+nrow(base$d$val)   # size of the answer key
+
+## Workshop version: probabilistic links only, against the first 100 key rows
+curve_workshop <- map_dfr(thr_grid, function(t)
+  eval_links(prob_links(base, t), base$d$val |> slice(1:min(100, n()))) |> mutate(threshold = t))
+## Fixed version: the complete key
+curve_full <- map_dfr(thr_grid, function(t)
+  eval_links(prob_links(base, t), base$d$val) |> mutate(threshold = t))
+## Final pipeline: deterministic + probabilistic links, complete key (used in Part 3)
+curve_all <- map_dfr(thr_grid, function(t)
+  eval_links(all_links(base, t), base$d$val) |> mutate(threshold = t))
+
+max(abs(curve_workshop$f1 - curve_full$f1), na.rm = TRUE)   # how far the curve moved
+```
+
+The curve did not move at all (largest change in F1 = 0), because this answer key has exactly 100 rows, so "the first 100 rows" is the whole key. In a real evaluation the shortcut would mislead: with a larger key it would silently drop every row after the first 100, without any error, and the first rows are rarely a random sample (they may be the earliest or cleanest records), so the curve would look better than the linkage really is.
+
+## 2c. Blocking on the first letter of the last name
+
+```{r}
+#| label: blocking
+blk <- run_linkage(0.2, block = TRUE)
+rem_key <- base$d$val |>
+  filter(trs_record_id %in% base$det$remaining_a$record_id,
+         tea_record_id %in% base$det$remaining_b$record_id)
+lost <- rem_key |>
+  left_join(base$d$trs |> select(trs_record_id = record_id, la = last_name_std), by = "trs_record_id") |>
+  left_join(base$d$tea |> select(tea_record_id = record_id, lb = last_name_std), by = "tea_record_id") |>
+  filter(substr(la, 1, 1) != substr(lb, 1, 1))
+tibble(
+  step = c("Candidate pairs", "Recall (all links, 0.95)", "True matches left for the probabilistic step",
+           "True matches blocking makes unreachable"),
+  without_blocking = c(nrow(base$cmp), eval_links(all_links(base, 0.95), base$d$val)$recall, nrow(rem_key), 0),
+  with_blocking    = c(nrow(blk$cmp),  eval_links(all_links(blk, 0.95),  blk$d$val)$recall,  nrow(rem_key), nrow(lost))
+) |> kable(digits = 3)
+```
+
+Blocking compares only pairs whose last names start with the same letter. This cut the candidate pairs from 165,649 to 19,030 (−88%) without losing any true match: recall stayed at 0.97, and no true match became unreachable. This held only because no corruption in this data hit the first letter of a last name. If one did, that pair would sit in different blocks and could never be linked, however high its score. Blocking trades recall risk for speed.
+
+## 2d. Weights from the data: log(m/u)
+
+```{r}
+#| label: weights
+## m and u from all 500 x 500 pairs at corruption 0.2; "agree" = similarity >= 0.9
+full <- score_pairs(base$d$trs, base$d$tea) |>
+  mutate(true = paste(record_id_a, record_id_b) %in% key_of(base$d$val))
+mu <- full |>
+  summarise(across(c(last_name_sim, first_name_sim, dob_sim),
+                   list(m = ~ (sum(.x[true] >= 0.9) + 0.5) / (sum(true) + 1),
+                        u = ~ (sum(.x[!true] >= 0.9) + 0.5) / (sum(!true) + 1)))) |>
+  pivot_longer(everything(), names_to = c("field", ".value"), names_pattern = "(.*)_sim_(m|u)") |>
+  mutate(log_m_u = log(m / u), weight = log_m_u / sum(log_m_u))
+kable(mu, digits = 4, caption = "Agreement rates and data-based weights")
+
+w_new <- set_names(mu$weight, c("last", "first", "dob"))
+new <- run_linkage(0.2, w = w_new)
+bind_rows(
+  eval_links(all_links(base, 0.95), base$d$val) |> mutate(weights = "0.40 / 0.30 / 0.30"),
+  eval_links(all_links(new, 0.95),  new$d$val)  |> mutate(weights = "log(m/u), normalized")
+) |> select(weights, everything()) |> kable(digits = 3)
+```
+
+The workshop's weights put last name first (0.40) on intuition. Estimated from the data, date of birth gets the largest weight (0.62), because two unrelated people almost never share a birthday (u ≈ 0.0003), while first and last names repeat often (u ≈ 0.07). The m and u here are computed against the answer key, which a real project would not have. With these weights, the three true pairs missed because of a one-letter typo in the last name now score about 0.985 instead of 0.947, so at the same 0.95 threshold all 100 pairs are linked with no false links.
+
+# 3. Calibrate
+
+## 3a. Threshold curve
+
+```{r}
+#| label: threshold-curve
+#| fig-cap: "Precision, recall and F1 of the full pipeline against the complete answer key"
+curve_all |>
+  select(threshold, precision, recall, f1) |>
+  pivot_longer(-threshold, names_to = "metric") |>
+  ggplot(aes(threshold, value, colour = metric)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = my_thr, linetype = "dashed") +
+  annotate("text", x = my_thr, y = 0.05, label = paste("chosen:", my_thr), hjust = -0.1) +
+  labs(x = "Match score threshold", y = NULL, colour = NULL) +
+  theme_minimal()
+curve_all |> filter(round(threshold, 2) %in% c(0.70, 0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)) |>
+  select(threshold, links, tp, fp, fn, precision, recall, f1) |> kable(digits = 3)
+```
+
+## 3b. Choice and justification
+
+I choose **0.93** and prioritize **precision**. Suppose the linked file is used to study teachers who appear in both the retirement and the education-agency records. A false link attaches one person's retirement record to another person, which exposes private information and puts wrong facts in someone's file. A missed link only leaves a person out of the count, which is a smaller cost in this use. On the curve, false links appear at 0.80 and below, and misses appear from 0.95 up. The highest threshold with no misses is 0.93, which keeps the most distance from the false links. The range 0.85–0.93 is perfect only because this simulation has an answer key; with real data I would not know where the clean range starts, so I keep a margin on the side of the costlier error.
+
+## 3c. Review band (0.85–0.95)
+
+```{r}
+#| label: review-band
+band <- base$cmp |> filter(match_score >= 0.85, match_score <= 0.95) |>
+  mutate(true = paste(record_id_a, record_id_b) %in% key_of(base$d$val))
+tibble(pairs_in_band = nrow(band), true_matches = sum(band$true), share_correct = mean(band$true)) |>
+  kable(digits = 3)
+```
+
+All 3 pairs in the workshop's REVIEW band are true matches. Each has the same first name and date of birth and a last name that differs by one letter, which a human reviewer would recognize as a typo, so accepting them is right. But 3 pairs are too few to trust the band's accuracy in general, and a real reviewer would have no answer key to check against.
+
+# 4. Analyze
+
+## 4a. Errors at both ends of the threshold curve
+
+```{r}
+#| label: errors
+## At my threshold there are no errors, so errors are drawn from both ends of the curve:
+## false positives at 0.70, false negatives at 0.99
+links_now <- all_links(base, my_thr) |> mutate(k = paste(record_id_a, record_id_b))
+links_lo  <- all_links(base, 0.70)   |> mutate(k = paste(record_id_a, record_id_b))
+links_hi  <- all_links(base, 0.99)   |> mutate(k = paste(record_id_a, record_id_b))
+key <- base$d$val |> transmute(record_id_a = trs_record_id, record_id_b = tea_record_id) |>
+  mutate(k = paste(record_id_a, record_id_b))
+pair_sims <- function(p) {
+  a <- base$d$trs[match(p$record_id_a, base$d$trs$record_id), ]
+  b <- base$d$tea[match(p$record_id_b, base$d$tea$record_id), ]
+  dd <- abs(as.numeric(a$dob_std - b$dob_std))
+  tibble(last_name_sim  = 1 - stringdist(a$last_name_std,  b$last_name_std,  method = "jw"),
+         first_name_sim = 1 - stringdist(a$first_name_std, b$first_name_std, method = "jw"),
+         dob_sim        = case_when(dd == 0 ~ 1, dd == 1 ~ 0.95, TRUE ~ 0),
+         # cause, judged from the fields (names themselves are not shown)
+         cause = case_when(dd >= 2 ~ "unrelated dates",
+                           dd == 1 ~ "date corruption",
+                           a$last_name_std != b$last_name_std ~ "typo in last name",
+                           a$first_name_std != b$first_name_std ~ "abbreviated first name",
+                           TRUE ~ "other")) |>
+    mutate(match_score = 0.40 * last_name_sim + 0.30 * first_name_sim + 0.30 * dob_sim,
+           weakest_field = c("last name", "first name", "date of birth")[
+             max.col(-cbind(last_name_sim, first_name_sim, dob_sim), ties.method = "first")])
+}
+fn_pairs <- key |> filter(!k %in% links_hi$k)
+fp_pairs <- links_lo |> filter(!k %in% key$k)
+fn_tab <- pair_sims(fn_pairs) |> mutate(error = "False negative (threshold 0.99)")
+fp_tab <- pair_sims(fp_pairs) |> mutate(error = "False positive (threshold 0.70)",
+                                        cause = "unrelated people, similar names/dates")
+bind_rows(head(fn_tab, 10), head(fp_tab, 10)) |>
+  select(error, last_name_sim, first_name_sim, dob_sim, match_score, weakest_field, cause) |>
+  kable(digits = 3, caption = "Up to 10 errors of each kind (no names shown)")
+bind_rows(fn_tab, fp_tab) |> count(error, cause) |> kable(caption = "Errors by cause, all errors")
+```
+
+At my threshold (0.93) there are no errors, so the table takes false positives from the low end of the curve (0.70) and false negatives from the high end (0.99); there are fewer than 10 of each. Every missed pair is the **same person whose last name has a one-letter typo**, while first name and birthday match exactly. Every false link is **two different people** who share a common first name and have birthdays within a day; their last names are very different, but with only 12 first names in the data such coincidences happen, and first name and birthday carry enough weight to lift the score over a low threshold.
+
+## 4b. Downstream effect on a count
+
+```{r}
+#| label: downstream
+map_dfr(c(0.70, 0.80, my_thr, 0.95, 0.99), function(t) {
+  ev <- eval_links(all_links(base, t), base$d$val)
+  tibble(threshold = t, true_overlap = nrow(base$d$val), estimated_overlap = ev$links,
+         added_by_false_links = ev$fp, missed_by_false_negatives = -ev$fn,
+         net_bias = ev$links - nrow(base$d$val))
+}) |> kable(caption = "Estimated number of people in both files, by threshold")
+```
+
+The count of people in both files equals the number of links. False links add pairs that are not real, so a low threshold **overestimates** the overlap (106 at 0.70, +6); missed links drop real pairs, so a high threshold **underestimates** it (93 at 0.99, −7). At 0.93 the count is exactly 100. The two errors push in opposite directions, so a net bias near zero could also hide errors that cancel out.
+
+## 4c. Deterministic only vs. adding the probabilistic step
+
+```{r}
+#| label: det-vs-prob
+det_only <- eval_links(base$det$matches, base$d$val)
+combined <- eval_links(all_links(base, my_thr), base$d$val)
+prob_add <- eval_links(prob_links(base, my_thr), base$d$val)
+bind_rows(det_only |> mutate(step = "Deterministic rules only"),
+          prob_add |> mutate(step = "Probabilistic step alone"),
+          combined |> mutate(step = "Combined")) |>
+  select(step, links, tp, fp, fn, precision, recall, f1) |> kable(digits = 3)
+```
+
+Using the exact rules alone misses 7 true pairs: these are the corrupted records (an abbreviated first name, a one-letter typo in the last name, or a birthday shifted by a day), and an exact rule fails on any difference. The probabilistic step allows small differences, so it recovers all 7 at a threshold of 0.93 and adds no false links.
+
+# 5. Report
+
+**The question.** Two Texas offices keep records on teachers: the Teacher Retirement System (TRS) and the Texas Education Agency (TEA). A researcher who wants to follow teachers across both, for example to count how many appear in both or to compare their careers, has to decide which TRS record and which TEA record describe the same person. There is no shared ID, so the decision rests on names and birthdays, and those can be abbreviated, misspelled or mistyped. In this simulation, 100 of the 500 people in each file are the same, and 20% of those 100 have a corrupted record.
+
+**Method.** I linked the files in two steps. First, exact rules: a pair is linked only if last name, first name and birthday agree (with small allowances for a first initial or a one-day date difference). These rules found 93 of the 100. Second, for the records left over, each possible pair received a score from 0 to 1: the similarity of the last names and of the first names (Jaro-Winkler) and of the birthdays, combined with weights. A pair is linked if its score is above a threshold. I chose **0.93**, and I prioritized **precision**: in a file of retirement and employment records, a false link attaches one person's records to another person, which exposes private information, while a missed link only leaves someone out of a count. I also tested blocking (comparing only last names with the same first letter), which cut the comparisons by 88% without losing a match, and weights estimated from the data, which gave the birthday most of the weight.
+
+```{r}
+#| label: report-table
+bind_rows(det_only |> mutate(step = "Deterministic rules"),
+          prob_add |> mutate(step = "Probabilistic step"),
+          combined |> mutate(step = "Combined")) |>
+  select(step, links, precision, recall, f1) |>
+  kable(digits = 3, caption = "Linkage quality at threshold 0.93 (full answer key)")
+```
+
+The threshold curve in Part 3a is the figure for this report. Below 0.80, false links appear: two strangers with the same common first name and nearly the same birthday. Above 0.93, true pairs start to be missed: the same person with a one-letter typo in the last name. Between them, the linkage is perfect in this data.
+
+**What the linked file cannot tell you.** A linked file is a claim that two records describe one person, and every number computed from it inherits the errors in that claim. Two points matter most.
+
+First, **the errors are not spread evenly**. The people most likely to be missed are those whose records were typed with errors. The people most likely to be linked wrongly are those with common names, because a stranger with the same first name and a close birthday is easy to find. If typing errors or common names are more frequent in some groups (for example, names that clerks often misspell, or very common family names), the linked file will under-count or mix up those groups more than others, and comparisons across groups will be biased. I saw the same pattern in Assignment 7: the sentiment dictionary failed most on sarcasm and slang, so its errors fell on certain kinds of comments, not at random.
+
+Second, **every quality number here depends on the answer key**. I can say the linkage is perfect at 0.93 only because the simulation tells me which 100 pairs are true. A real project has no key. Without it, my conclusions hold only if the errors in real records look like the simulated ones: one-letter typos, abbreviations and one-day date shifts. Real records also contain changed last names, missing birthdays, swapped day and month, and duplicate people, which this simulation does not create. If the answer key itself were wrong, for example if some "true" pairs were in fact different people, my precision and recall would be wrong too, and my threshold could be tuned to the key's mistakes rather than to reality. The range 0.85–0.93 looks perfect only here, so I chose a value with a margin rather than the edge.
+
+**What I would do with real data.** Hand-review a random sample of links near the threshold, report how many links each step makes, estimate m and u without an answer key (the EM approach behind the Fellegi-Sunter model), and say clearly whose records are most likely to be linked wrongly.
+
+# 6. Data note
+
+- **Source:** simulated TRS and TEA files from the EPPS 6302 record linkage workshop (Karl Ho), 500 records each, 100 true matches, `set.seed(42)`; corruption rates 0.10, 0.20 (default) and 0.40.
+- **Method:** standardized names and dates; three exact rules (full name + birthday; last name + first initial + birthday; full name + birthday within one day); then Jaro-Winkler similarity on names and a birthday rule (same day 1, one day apart 0.95, otherwise 0), weighted 0.40 / 0.30 / 0.30; tested blocking on the first letter of the last name and weights log(m/u); final threshold 0.93.
+- **Selection:** the simulation creates only three kinds of error (abbreviated first name, one-letter typo in the last name, birthday off by one day), and only among the 100 true matches; first names come from 12 values and last names from 16; the answer key lists the 100 true pairs and nothing else.
+- **Known gaps:** no missing values, no changed last names, no duplicates within a file; m and u were computed with the answer key, which real data lack; the REVIEW band holds only 3 pairs; no generated records are shown on this page.
+
+# Appendix: AI use
+
+**(a) Tool.** Claude (Anthropic)
+
+**(b) How I used it.**
+
+- *Tutoring:* Claude explained what the workshop does and walked me through record linkage one step at a time (exact rules, blocking, similarity scores, weights, threshold, answer key). For each part I first predicted the result, then checked it against the output and explained it in my own words.
+- *Code:* Claude drafted the analysis code on this page around the workshop functions (copied unchanged from Karl Ho's script into `linkage_functions.R`). The code was run in my RStudio, and I reviewed every output.
+- *My decisions and interpretations:* the threshold (0.93), the choice to prioritize precision, and the explanations in Parts 2–4 and the report come from my own answers: corruption pushes true matches' scores down, so recall falls; blocking fails when a first letter is mistyped; the birthday is the most reliable field because strangers rarely share one; low thresholds overcount and high thresholds undercount.
+- *Writing:* Claude organized my answers into written paragraphs for Parts 1–4 and the report, and helped with the wording; I checked that each paragraph says what I meant. Claude drafted the data note from the code.
+
+**(c) Why.** Record linkage was new to me. I used Claude as a tutor to understand each step while completing the assignment, and to put my explanations into clear written form.

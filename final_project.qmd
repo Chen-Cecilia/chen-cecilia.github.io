@@ -1,0 +1,19 @@
+---
+title: "Final Project: Data Centers and the 2026 Midterms"
+author: "John Glendenning, Joseph Martinez, Brennan Stout, Cecilia Chen"
+date: "December 2026"
+---
+
+EPPS 6302 Methods of Data Collection and Production, Fall 2026 (Team Stout).
+
+**Research question.** Did the national partisan environment change with increased attention to data centers? We followed data-center coverage, YouTube comments and search attention from January 4 to October 31, 2026, measured tone and framing, and compared them with the weekly generic ballot and the November 3 House and Senate results.
+
+**What we found.** Opinion turned against local data centers, and Democrats gained over the same months, but we could not link the two: week-to-week attention did not lead the generic ballot, and Democrats whose campaign websites mentioned data centers did no better than those whose sites did not. Everything here is an association, not a cause.
+
+**My role.** I drafted the proposal outline and a datasheet for the text sources, and I presented the research question in both the proposal presentation and the final presentation, where I introduced the research design and the data sources.
+
+## Files
+
+- [Final paper (PDF)](final_project/stout_finalproject.pdf)
+- [Final presentation (PDF)](final_project/stout_finalpresentation.pdf)
+- [Interactive dashboard: Kalshi markets, Texas vs. nation](https://martinez2k18.shinyapps.io/kalshi-texas-vs-nation/) (built by Joseph Martinez)
